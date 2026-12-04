@@ -4,21 +4,22 @@ from pathlib import Path
 os.environ['QT_QPA_PLATFORM']='offscreen';os.environ['SOUND_DETECTIVE_UI_AUDIO']='0'
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'SoundDetective'))
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from sound_detective.game.submission_feedback import ScoreSnapshot,describe_submission
 from sound_detective.game.cases import load_campaign
-from sound_detective.game.sound_categories import load_source_cases,assess_source
+from sound_detective.game.sound_categories import load_source_cases,assess_source,score_specs
 from sound_detective.game.melody import load_melody_cases,Draft,MelodyPattern,GridNote
 from sound_detective.game.parameters import PARAMETERS,replace_parameters
-from sound_detective.game.hidden_sound import parameters
-from sound_detective.game.availability import music_availability
-from sound_detective.ui.device_panel import ToneDevicePanel,MusicDevicePanel
+from sound_detective.game.hidden_sound import parameters,assess,settings_from_parameters
+from sound_detective.ui.device_panel import ToneDevicePanel
 from sound_detective.ui.sound_categories import SourceCaseWindow
 from sound_detective.ui.hidden_sound import HiddenSoundWindow
 from sound_detective.ui.melody import MelodyWindow
-from sound_detective.ui.investigation_feedback import guidance
+from sound_detective.ui.piano_roll import PianoRoll
+from sound_detective.ui.investigation_feedback import SubmissionFeedback,WordleGuessFeedback,guidance
 from sound_detective.ui.studio import StudioWindow
 from test_features import Renderer,Player
 from test_after_hours import result
@@ -142,6 +143,43 @@ def test_harmonic_guidance_avoids_pointing_at_an_already_zero_fader(app,tmp_path
     finally:w.close()
 
 
+def test_non_melody_wordle_cases_show_color_coded_submission_feedback(app,tmp_path):
+    hidden=HiddenSoundWindow(save_path=tmp_path/'W01.json',renderer=Renderer(),player=Player())
+    try:
+        hidden._submit()
+        assert not hidden.guess_feedback.isHidden()
+        submitted=assess(settings_from_parameters(hidden.session.records[-1]['parameters']))
+        expected=['correct' if submitted.passed[0] else
+                  'close' if submitted.scores[0]>=60 else 'wrong','locked','locked']
+        assert [status for _,status in hidden.guess_feedback.statuses]==expected
+        assert not hidden.play_reference.isEnabled()
+    finally:hidden.close()
+
+    for case in load_source_cases():
+        window=SourceCaseWindow(case=case,save_path=tmp_path/(case.id+'.json'),
+                                renderer=Renderer(),player=Player())
+        try:
+            window._submit()
+            scores=assess_source(case,case.initial).scores
+            expected=tuple((spec.labels[False],
+                'correct' if scores[spec.key]>=85 else 'close' if scores[spec.key]>=60 else 'wrong')
+                for spec in score_specs(case)
+                if spec.key in scores)
+            assert window.guess_feedback.statuses==expected,case.id
+            assert not window.guess_feedback.isHidden(),case.id
+        finally:window.close()
+
+
+def test_wordle_guess_feedback_hides_when_no_submission_and_localizes(app):
+    feedback=WordleGuessFeedback()
+    feedback.show_guesses((('Pitch','correct'),('Density','close'),('Noise','wrong')),'zh-Hant')
+    assert feedback.isVisible() and all(text in feedback.text() for text in ('正確','接近','需調整'))
+    assert all(color in feedback.text() for color in ('#347a50','#a87824','#58635e'))
+    assert feedback.accessibleDescription()=='Pitch: 正確; Density: 接近; Noise: 需調整'
+    feedback.show_guesses(())
+    assert not feedback.isVisible() and not feedback.statuses
+
+
 @pytest.mark.parametrize('cid',['W02','W07','W08'])
 def test_melody_rhythm_pitch_highlights_and_free_mode_clear(app,tmp_path,cid):
     case=next(c for c in load_melody_cases() if c.id==cid)
@@ -159,6 +197,185 @@ def test_melody_rhythm_pitch_highlights_and_free_mode_clear(app,tmp_path,cid):
             w._set_mode('free');assert not w.submission_feedback.text() and not guidance(w).device
             assert not w.piano.pitch.property('hintTarget')
     finally:w.close()
+
+
+def test_piano_roll_feedback_stays_with_notes_after_add_delete_and_move(app):
+    roll=PianoRoll()
+    roll.set_pattern(MelodyPattern((GridNote(0,1,60),GridNote(4,1,61))))
+    roll.feedback_marks=('correct','wrong')
+
+    roll.add(2,60)
+    assert roll.feedback_marks==('correct','unscored','wrong')
+
+    roll.selection=0
+    roll.delete()
+    assert roll.feedback_marks==('unscored','wrong')
+
+    roll.selection=1
+    assert roll.replace_selected(GridNote(6,1,61))
+    assert roll.feedback_marks==('unscored','wrong')
+    assert tuple(note.start for note in roll.pattern.notes)==(2,6)
+
+
+def test_melody_submission_feedback_survives_structural_edits(app,tmp_path):
+    case=next(c for c in load_melody_cases() if c.id=='W02')
+    w=MelodyWindow(case=case,save_path=tmp_path/'W02.json',renderer=Renderer(),player=Player())
+    try:
+        submitted=Draft(MelodyPattern((GridNote(0,1,60),)),case.initial)
+        w._update(submitted)
+        w._submit()
+        original_mark=w.piano.roll.feedback_marks[0]
+
+        w.piano.roll.add(4,60)
+        assert w.piano.roll.feedback_marks==(original_mark,'unscored')
+        assert 'New notes have no feedback' in w.feedback.text()
+
+        w.piano.roll.selection=0
+        w.piano.roll.delete()
+        assert w.piano.roll.feedback_marks==('unscored',)
+    finally:w.close()
+
+
+def test_long_guidance_text_can_be_scrolled(app,tmp_path):
+    summary=SubmissionFeedback()
+    summary.setText('\n'.join(['Detailed submission feedback.']*8))
+    assert summary.maximumHeight()>62
+    assert summary.sizeHint().height()>62
+
+    w=MelodyWindow(save_path=tmp_path/'W02.json',renderer=Renderer(),player=Player())
+    w.resize(1220,760);w.show();app.processEvents()
+    try:
+        w.feedback.setText('\n'.join(['Detailed melody guidance for the current stage.']*10))
+        app.processEvents()
+        assert w.feedback.maximumHeight()>90
+        assert w.feedback.sizeHint().height()>90
+        scrollbar=w.note_scroll.verticalScrollBar()
+        w.note_scroll.ensureWidgetVisible(w.feedback)
+        app.processEvents()
+        assert scrollbar.maximum()>0
+    finally:w.close();app.processEvents()
+
+
+def test_timbre_case_long_guidance_scrolls_in_embedded_device(app,tmp_path):
+    w=StudioWindow(progress_dir=tmp_path,animation_ms=0)
+    w.resize(1280,720);w.volume_slider.setValue(0);w.show();app.processEvents()
+    try:
+        assert w._accept_case('T08')
+        w._show_page('desk');w._activate_device('synth');app.processEvents()
+        panel=w.controller
+        panel.clue.setText('\n'.join(
+            f'Guidance detail {index}: adjust the highlighted control and listen again.'
+            for index in range(24)))
+        panel._fit_notes()
+        app.processEvents()
+        scrollbar=panel.note_scroll.verticalScrollBar()
+        assert scrollbar.maximum()>0
+        scrollbar.setValue(0)
+        proxy_rect=w.device_proxy.subWidgetRect(panel.note_scroll.viewport())
+        position=w.view.mapFromScene(w.device_proxy.mapToScene(proxy_rect.center()))
+        event=QWheelEvent(position,w.view.viewport().mapToGlobal(position),QPoint(0,0),QPoint(0,-120),
+            Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.ScrollUpdate,False)
+        QApplication.sendEvent(w.view.viewport(),event)
+        app.processEvents()
+        assert scrollbar.value()>0
+    finally:w.close();app.processEvents()
+
+
+def test_timbre_submission_results_are_not_vertically_compressed(app,tmp_path):
+    w=StudioWindow(progress_dir=tmp_path,animation_ms=0)
+    w.resize(1280,720);w.volume_slider.setValue(0);w.show();app.processEvents()
+    try:
+        assert w._accept_case('T08')
+        w._show_page('desk');w._activate_device('synth');app.processEvents()
+        panel=w.controller
+        panel.session.complete_submission(panel.session.begin_submission(),result(panel.case,40))
+        panel._show_match()
+        app.processEvents()
+
+        assert panel.score.height()>=panel.score.sizeHint().height()
+        assert panel.submission_feedback.height()>=panel.submission_feedback.minimumHeight()
+
+        panel._restore_edit(replace_parameters(panel.case.reference,{'delay_enabled':False}))
+        panel.session.complete_submission(panel.session.begin_submission(),result(panel.case,80))
+        panel._show_match()
+        app.processEvents()
+        assert panel.target_info.height()>=panel.target_info.sizeHint().height()
+        assert panel.score.height()>=panel.score.sizeHint().height()
+
+        panel.score.setText('\n'.join(f'Result detail {index}: keep adjusting the sound controls.'
+                                      for index in range(12)))
+        panel._fit_notes()
+        app.processEvents()
+        scrollbar=panel.note_scroll.verticalScrollBar()
+        assert scrollbar.maximum()>0
+        scrollbar.setValue(scrollbar.maximum())
+        app.processEvents()
+        score_bottom=panel.score.mapTo(panel.note_scroll.viewport(),QPoint(0,panel.score.height())).y()
+        assert score_bottom<=panel.note_scroll.viewport().height()
+    finally:w.close();app.processEvents()
+
+
+@pytest.mark.parametrize(('cid','expected_rms'),[('W02',.25),('W08',.1)])
+def test_melody_preview_level_is_case_specific(app,tmp_path,cid,expected_rms):
+    case=next(c for c in load_melody_cases() if c.id==cid)
+    renderer=Renderer()
+    w=MelodyWindow(case=case,save_path=tmp_path/(cid+'.json'),renderer=renderer,player=Player())
+    try:
+        w._update(Draft(MelodyPattern((GridNote(0,1,60),)),case.initial))
+        w._prepare('current')
+        _,_,options=renderer.requests[-1]
+        assert options.get('playback_rms',.1)==expected_rms
+    finally:w.close()
+
+
+@pytest.mark.parametrize('cid',['W02','W07','W08'])
+def test_piano_roll_cases_give_wordle_like_note_feedback(app,tmp_path,cid):
+    case=next(c for c in load_melody_cases() if c.id==cid)
+    w=MelodyWindow(case=case,save_path=tmp_path/(cid+'.json'),renderer=Renderer(),player=Player())
+    try:
+        rhythm=MelodyPattern(tuple(GridNote(note.start,note.length,60) for note in case.pattern.notes))
+        w._update(Draft(rhythm,case.initial));w._submit()
+        assert w.piano.roll.feedback_marks==('correct',)*len(case.pattern.notes),cid
+        assert 'Rhythm guess' in w.feedback.text() and 'Green = exact timing' in w.feedback.text()
+
+        if 1 in case.stages:
+            pitch=MelodyPattern(tuple(
+                GridNote(note.start,note.length,note.pitch+1 if index==0 else note.pitch)
+                for index,note in enumerate(case.pattern.notes)))
+            w._update(Draft(pitch,case.initial))
+            assert w.piano.roll.feedback_marks==('correct',)*len(case.pattern.notes),cid
+            w._submit()
+            assert w.piano.roll.feedback_marks==('close',)+('correct',)*(len(case.pattern.notes)-1),cid
+            assert 'Pitch guess' in w.feedback.text() and 'Green = exact pitch and timing' in w.feedback.text()
+
+            shorter_last_note=MelodyPattern(tuple(
+                GridNote(note.start,note.length-1 if index==len(case.pattern.notes)-1 else note.length,note.pitch)
+                for index,note in enumerate(case.pattern.notes)))
+            assert w._wordle_marks(Draft(shorter_last_note,case.initial),1)==(
+                ('correct',)*(len(case.pattern.notes)-1)+('close',)),cid
+        else:
+            changed_length=MelodyPattern(tuple(
+                GridNote(note.start,note.length+1 if index==0 else note.length,note.pitch)
+                for index,note in enumerate(case.pattern.notes)))
+            w._update(Draft(changed_length,case.initial))
+            assert w.piano.roll.feedback_marks==('correct',)*len(case.pattern.notes),cid
+    finally:w.close()
+
+
+def test_piano_roll_paints_wordle_feedback_colors(app):
+    roll=PianoRoll()
+    roll.resize(1000,500)
+    roll.set_pattern(MelodyPattern((GridNote(0,2,60),GridNote(4,2,60),GridNote(8,2,60))))
+    roll.feedback_marks=('correct','close','wrong')
+    roll.show();app.processEvents()
+    try:
+        image=roll.grab().toImage()
+        colors=[]
+        for note in roll.pattern.notes:
+            rect=roll.note_rect(note)
+            colors.append(image.pixelColor(round(rect.left()+15),round(rect.top()+2)).name())
+        assert colors==['#347a50','#a87824','#58635e']
+    finally:roll.close();app.processEvents()
 
 
 def test_guidance_survives_hover_but_does_not_change_scene_or_edit(app,tmp_path):
@@ -202,20 +419,3 @@ def test_melody_guidance_inspector_and_buttons_fit_scene(app,tmp_path,language):
         for control in (c.piano.pitch,c.piano.start,c.piano.length,c.piano.add_button,c.piano.delete_button):
             assert frame.rect().contains(control.mapTo(frame,control.rect().bottomRight()))
     finally:w.close();app.processEvents();app.setFont(previous)
-
-
-@pytest.mark.skipif(not music_availability().available,reason='Local M01 recording not included')
-def test_music_submissions_are_separate_from_checks_and_steps(app,tmp_path):
-    w=MusicDevicePanel(save_path=tmp_path/'M01.json',renderer=Renderer(),player=Player())
-    try:
-        w._check_repair();assert guidance(w).device=='synth' and guidance(w).keys==('filter_enabled',)
-        assert not w.session.attempts and not w.submission_feedback.text()
-        w._submit();assert 'baseline' in w.submission_feedback.text()
-        before=w.submission_feedback.text();w._check_repair();assert w.submission_feedback.text()==before
-        from sound_detective.audio.models import SoundSettings
-        current=SoundSettings(effects=w.session.settings.repair.estimates)
-        w.effects_editor.set_settings(replace_parameters(current,{'filter_enabled':True}))
-        w._controls_changed();assert not guidance(w).keys
-        w._submit();assert '→' in w.submission_feedback.text() and w.session.attempts==2
-        w._restart();assert not w.submission_feedback.text() and not w._submission_snapshots
-    finally:w.close()

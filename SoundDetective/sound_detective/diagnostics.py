@@ -37,8 +37,8 @@ def collect_diagnostics(*, root=None, probe_audio=True):
               '重新安裝遊戲，或依 requirements-lock.txt 重建 .venv。')
 
     def engine():
-        from .audio.sc_client import find_executable
-        return {name: str(find_executable(name)) for name in ('sclang.exe', 'scsynth.exe')}
+        from .audio.sc_client import find_executable, supercollider_executable_names
+        return {name: str(find_executable(name)) for name in supercollider_executable_names()}
     check('engine', engine, 'SuperCollider audio engine', 'SuperCollider 音訊引擎',
           'Keep engine/SuperCollider with the packaged game, or set SOUND_DETECTIVE_SC_DIR.',
           '保留安裝包的 engine/SuperCollider，或設定 SOUND_DETECTIVE_SC_DIR。')
@@ -48,7 +48,7 @@ def collect_diagnostics(*, root=None, probe_audio=True):
         from .ui.studio_scenes import SCENES
         files = [root/'assets/ui'/name for scene in SCENES.values() for name in (scene.room_art, scene.desk_art)]
         files += [root/'assets/audio/ui-click.wav'] + [root/'supercollider'/name for name in
-            ('synth.scd', 'engine.scd', 'music_example_player.scd')]
+            ('synth.scd', 'engine.scd')]
         missing = [str(p.relative_to(root)) for p in files if not p.is_file()]
         if missing:
             raise FileNotFoundError(', '.join(missing))
@@ -61,17 +61,6 @@ def collect_diagnostics(*, root=None, probe_audio=True):
     check('content', assets, 'Levels, scene art and audio files', '關卡、場景與音源',
           'Reinstall the game files, scene art and synthesized case definitions.',
           '重新安裝遊戲程式、場景圖片與合成案件設定。')
-
-    def optional_music():
-        from .game.availability import music_availability
-        result = music_availability(root=root)
-        if not result.available:
-            raise ValueError('M01 unavailable; all synthesized cases and free composition remain playable. / '
-                             'M01 暫不可玩；合成案件與自由創作仍可使用。 '+result.reason)
-        return result.to_dict()
-    check('optional_music', optional_music, 'Optional recorded-music case', '可選的錄音歌曲案件',
-          'Continue playing the other modes. Supply the configured local M01 assets only if needed.',
-          '可繼續其他玩法；需要 M01 時才提供對應的本機音源。', warning=True)
 
     for name in ('userdata', '.runtime'):
         def writable(name=name):
@@ -103,8 +92,8 @@ def collect_diagnostics(*, root=None, probe_audio=True):
                 raise RuntimeError('No audio output / 沒有音訊輸出裝置')
             return [d.description() for d in devices]
         check('audio_device', audio, 'Audio output devices', '音訊輸出裝置',
-              'Connect headphones or speakers and select a Windows output device.',
-              '連接耳機或喇叭，並在 Windows 選擇輸出裝置。', warning=True)
+              'Connect headphones or speakers and select an audio output device.',
+              '連接耳機或喇叭，並選擇音訊輸出裝置。', warning=True)
     return {'schema_version': 1, 'created_utc': datetime.now(timezone.utc).isoformat(),
             'project': str(root), 'python': sys.version.split()[0], 'executable': sys.executable,
             'platform': platform.platform(), 'checks': checks,

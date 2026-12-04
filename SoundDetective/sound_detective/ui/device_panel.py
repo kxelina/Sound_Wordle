@@ -4,10 +4,9 @@ import numpy as np
 import soundfile as sf
 from PySide6.QtCore import QPointF, QRectF, Qt,QTimer,Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QLabel, QWidget, QPushButton, QGroupBox, QVBoxLayout,QScrollArea,QFrame
+from PySide6.QtWidgets import QLabel, QWidget, QPushButton, QGroupBox, QHBoxLayout,QVBoxLayout,QScrollArea,QFrame,QLayout
 
 from .case_one import CaseWindow
-from .music_case import MusicCaseWindow
 from .hardware import PlaybackDeck,InlineChoices
 
 
@@ -91,8 +90,10 @@ class ToneDevicePanel(CaseWindow):
         self._plot_sources = None
         super().__init__(**kwargs)
         self.editor.use_hardware_controls()
+        self.target_info.setMinimumHeight(6*self.target_info.fontMetrics().lineSpacing())
+        self.score.setMinimumHeight(3*self.score.fontMetrics().lineSpacing())
+        self.submission_feedback.reserve_lines(2)
         self.deck = PlaybackDeck(self.play_a, self.play_b, self.stop_button, self.play_ab,compact=True)
-        self.target_group.setMaximumWidth(430)
         self.target_group.layout().addWidget(self.deck)
         self.player.state_changed.connect(self.deck.set_state)
         self.plot = AudioTraces()
@@ -114,20 +115,30 @@ class ToneDevicePanel(CaseWindow):
             left=self.target_group.layout()
             while left.count():left.takeAt(0)
             notes=QWidget();note_layout=QVBoxLayout(notes);note_layout.setContentsMargins(0,0,0,0)
+            note_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
             for widget in (self.subtitle,self.target_info,self.score,self.submission_feedback,self.clue,self.review,self.review_button):note_layout.addWidget(widget)
             note_layout.addStretch()
             self.note_scroll=QScrollArea();self.note_scroll.setWidgetResizable(True);self.note_scroll.setFrameShape(QFrame.Shape.NoFrame)
             self.note_scroll.setMinimumHeight(0);self.note_scroll.setWidget(notes)
             self.help_button=QPushButton();self.help_button.clicked.connect(self._help_and_focus)
             left.addWidget(self.note_scroll,1);left.addWidget(self.help_button);left.addWidget(self.deck)
-            if self.investigation_box:note_layout.insertWidget(note_layout.count()-1,self.investigation_box)
         from .device_layout import compact_workspace
         compact_workspace(self,(self.compare_button,self.restart_button),(self.action_row,self.volume_row))
+        if self.case.id.startswith('T'):
+            self.target_group.setMaximumWidth(430)
         self.shortcut.setEnabled(False)
         self.centralWidget().layout().setContentsMargins(10,8,10,6)
         for widget in (self.title, self.progress, self.language, self.volume,
                        self.volume_label, self.volume_value, self.device, self.note):
             widget.hide()
+        if self.case.id=='T09':
+            volume_row=QHBoxLayout()
+            volume_row.addWidget(self.volume_label)
+            volume_row.addWidget(self.volume,1)
+            volume_row.addWidget(self.volume_value)
+            self.target_group.layout().addLayout(volume_row)
+            for widget in (self.volume_label,self.volume,self.volume_value):
+                widget.show()
         self.present_device("synth")
         self._translate()
 
@@ -157,10 +168,17 @@ class ToneDevicePanel(CaseWindow):
         text=data['options'][self.theory_index]['feedback'][lang] if self.theory_index>=0 else ''
         if self.session.first_pass:text=data['completion'][lang]
         self.theory_feedback.setText(text)
+        self.investigation_box.updateGeometry()
 
     def _translate(self):
         super()._translate()
         self.subtitle.setText(self.subtitle.text().replace("match score", "reconstruction progress").replace("匹配分數", "還原進度"))
+        if self.case.id=='T09':
+            self.volume_label.setText('Knock playback volume' if self._language=='en' else '敲擊聲播放音量')
+            self.volume.setToolTip(
+                'Changes T09 audio only; Master Volume still controls interface sounds.'
+                if self._language=='en' else
+                '只調整 T09 音訊；主音量仍控制介面音效。')
         if hasattr(self, "deck"):
             self.deck.translate(self._language)
         self._translate_theory()
@@ -192,9 +210,23 @@ class ToneDevicePanel(CaseWindow):
 
     def _show_match(self):
         super()._show_match()
+        self._fit_notes()
         self._translate_theory()
         if hasattr(self, "plot"):
             self._update_plot()
+
+    def _fit_notes(self):
+        if not hasattr(self,'note_scroll'):
+            return
+        notes=self.note_scroll.widget()
+        layout=notes.layout()
+        for label in (self.subtitle,self.target_info,self.score,self.submission_feedback,self.clue,self.review):
+            width=max(1,label.width())
+            height=label.heightForWidth(width) if label.hasHeightForWidth() else label.sizeHint().height()
+            label.setMinimumHeight(max(label.minimumHeight(),height))
+        layout.invalidate()
+        layout.activate()
+        notes.setMinimumHeight(layout.sizeHint().height())
 
     def _matched(self,revision,result):
         before=self.session.attempt_count
@@ -215,54 +247,3 @@ class ToneDevicePanel(CaseWindow):
                 pass
         self.plot.clear("本次提交達 75 分後，可查看這次比較的音訊圖表；重新開啟案件後請再提交。" if self._language == "zh-Hant" else
                         "Submit 75+ to inspect this comparison's audio traces. Submit again after reopening a case.")
-
-
-class MusicDevicePanel(MusicCaseWindow):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.effects_editor.use_hardware_controls()
-        self.deck_stop = QPushButton()
-        self.deck_stop.setObjectName("music_deck_stop")
-        self.deck_stop.clicked.connect(self.stop)
-        self.deck = PlaybackDeck(self.play_evidence,self.play_current,self.deck_stop,compact=True,
-            reference_titles=('Distorted clip','扭曲的證物'),current_titles=('Your restoration','你的還原'))
-        self.clue_group.layout().addWidget(self.deck)
-        notes=self.clue_scroll.widget().layout()
-        for widget in (self.result,self.stage_banner,self.rules):notes.insertWidget(0,widget)
-        self.clue_group.layout().insertWidget(self.clue_group.layout().count()-1,self.check_repair_button)
-        from .device_layout import compact_workspace
-        compact_workspace(self,(self.submit_button,self.restart_button,self.reveal_button),(self.action_row,self.footer))
-        self.goto_button.hide()
-        self.ab_version_button.hide()
-        self.player.state_changed.connect(self.deck.set_state)
-        self.shortcut.setEnabled(False)
-        self.centralWidget().layout().setContentsMargins(10,8,10,6)
-        for widget in (self.title, self.language, self.volume, self.volume_label, self.device):
-            widget.hide()
-        self.present_device("synth")
-        self._translate()
-
-    def _translate(self):
-        super()._translate()
-        if hasattr(self, "deck"):
-            self.deck.translate(self._language)
-            from .hover_help import set_help
-            set_help(self.deck.display, "music_current", self._language)
-            self.deck_stop.setText("■ 停止" if self._language == "zh-Hant" else "■ Stop")
-            set_help(self.deck_stop, "stop", self._language)
-            self.present_device(getattr(self, "device_kind", "synth"))
-            from .device_layout import help_caption
-            help_caption(self.check_repair_button,self._language)
-            self.goto_button.hide()
-
-    def present_device(self, device):
-        self.device_kind = device
-        stage = self.session.stage
-        current_device = stage if stage in ("delay", "reverb") else "synth"
-        current = device == current_device and not self.session.solved
-        self.tabs.setVisible(True)
-        self.tabs.setTabVisible(0, current and stage == "pitch")
-        self.tabs.setTabVisible(1, current and stage in ("filter", "delay", "reverb"))
-        self.tabs.setTabVisible(2, True)
-        self.effects_editor.show_groups({stage} if current else set())
-        self.tabs.setCurrentIndex(0 if current and stage == "pitch" else 1 if current else 2)
